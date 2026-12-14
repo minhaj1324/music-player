@@ -16,3 +16,6 @@ A simple, single-file web music player. Everything runs in the browser — songs
 Open `index.html` in any browser, or enable **GitHub Pages** (Settings → Pages → Deploy from branch → `main` / root).
 
 File names like `Artist - Title.mp3` are shown as artist and title automatically.
+
+## Android APK
+Every push to `main` builds an APK with GitHub Actions. Download it from **Releases → latest → MusicPlayer.apk**.
