@@ -80,7 +80,8 @@ kbd{background:#120b2e;border:1px solid var(--line);border-radius:6px;padding:0 
 
   <section class="card">
     <div class="plh"><h2>Playlist <span id="count" style="color:var(--mute);font-weight:500;font-size:15px"></span></h2>
-      <button class="add" id="addBtn">+ Gaan add</button></div>
+      <span style="display:flex;gap:6px"><button id="rescan" hidden title="Abar scan koro" aria-label="Rescan phone"><svg viewBox="0 0 24 24"><path d="M17.65 6.35A7.95 7.95 0 0 0 12 4a8 8 0 1 0 7.75 10h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg></button>
+      <button class="add" id="addBtn">+ Gaan add</button></span></div>
     <input type="file" id="file" accept="audio/*" multiple hidden>
     <input class="search" id="q" type="search" placeholder="Gaan khujo…" aria-label="Search">
     <div class="drop" id="drop">MP3 / M4A / WAV / OGG file ekhane drag kore chharo<br>ba <b>+ Gaan add</b> chapo</div>
@@ -195,6 +196,24 @@ document.addEventListener('keydown',e=>{if(e.target.tagName==='INPUT'&&e.target.
   else if(k==='s'||k==='S')$('shuf').click();else if(k==='r'||k==='R')$('rep').click()});
 if('mediaSession' in navigator){navigator.mediaSession.setActionHandler('play',doPlay);navigator.mediaSession.setActionHandler('pause',()=>au.pause());
   navigator.mediaSession.setActionHandler('nexttrack',()=>next(false));navigator.mediaSession.setActionHandler('previoustrack',prev)}
+// Android app: auto-import every audio file on the phone
+function nativeScan(){
+  if(!window.Android)return;
+  let found=[];try{found=JSON.parse(Android.getTracks())}catch(e){}
+  const have=new Set(tracks.map(t=>t.url));
+  for(const s of found){const url='/media/'+s.id;if(have.has(url))continue;
+    tracks.push({title:s.title||'Unknown',artist:(!s.artist||s.artist==='<unknown>')?'Unknown artist':s.artist,url,dur:(s.dur||0)/1000})}
+  $('drop').innerHTML=found.length?'':'Phone e kono gaan pawa jayni.<br><b>+ Gaan add</b> diye nijei select koro.';
+  render();
+  if(idx<0&&tracks.length)load(0,false);
+}
+window.nativeScan=nativeScan;
+window.nativeDenied=()=>{$('drop').innerHTML='Gaan khujte permission lagbe.<br><button class="add" id="perm" style="margin-top:12px">Permission dao</button>';$('perm').onclick=()=>Android.requestPerm()};
+if(window.Android){
+  const r=$('rescan');r.hidden=false;r.onclick=()=>Android.hasPerm()?nativeScan():Android.requestPerm();
+  $('drop').textContent='Phone er gaan khujchhi…';
+  Android.hasPerm()?nativeScan():Android.requestPerm();
+}
 render();
 }
 </script>
