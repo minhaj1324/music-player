@@ -54,6 +54,13 @@ li .t{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 li .d{color:var(--mute);font-size:13px;font-variant-numeric:tabular-nums}
 li button{width:36px;height:36px;color:var(--mute)}
 li button svg{width:18px;height:18px}
+.sheet{position:fixed;inset:0;background:#0009;display:flex;align-items:flex-end;justify-content:center;z-index:9;padding:12px}
+[hidden]{display:none!important}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:16px;width:100%;max-width:440px}
+.mt{font-weight:600;margin:0 0 10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.warn{color:var(--mute);margin:0 0 10px}
+.opt{width:100%;height:48px;border-radius:12px;display:block;text-align:start;padding:0 14px;margin-top:6px;background:#ffffff0a}
+.opt.danger{color:#ff6b6b}
 .hint{color:var(--mute);font-size:13px;margin:12px 0 0}
 kbd{background:#120b2e;border:1px solid var(--line);border-radius:6px;padding:0 6px;font-size:12px}
 </style>
@@ -90,6 +97,21 @@ kbd{background:#120b2e;border:1px solid var(--line);border-radius:6px;padding:0 
   </section>
 </main>
 
+<div id="menu" class="sheet" hidden role="dialog" aria-modal="true" aria-labelledby="mTitle">
+  <div class="panel">
+    <p class="mt" id="mTitle"></p>
+    <div id="mBtns">
+      <button class="opt" id="mRemove">Playlist theke soriye dao</button>
+      <button class="opt danger" id="mDel">Phone theke delete koro</button>
+      <button class="opt" id="mCancel">Batil</button>
+    </div>
+    <div id="mAsk" hidden>
+      <p class="warn">File ta phone theke chirodiner jonno muche jabe. Nishchit?</p>
+      <button class="opt danger" id="mYes">Haan, delete koro</button>
+      <button class="opt" id="mNo">Na</button>
+    </div>
+  </div>
+</div>
 <audio id="au" preload="metadata"></audio>
 
 <script>
@@ -138,7 +160,7 @@ function render(){
   $('drop').style.display=tracks.length?'none':'';
   $('count').textContent=tracks.length?`(${tracks.length})`:'';
   list.innerHTML=tracks.map((t,i)=>({t,i})).filter(({t})=>(t.title+' '+t.artist).toLowerCase().includes(q)).map(({t,i})=>
-    `<li data-i="${i}" class="${i===idx?'cur':''}"><span class="n">${i===idx&&!isPaused()?'♪':i+1}</span><span class="t">${esc(t.title)}<br><small style="color:var(--mute)">${esc(t.artist)}</small></span><span class="d">${fmt(t.dur)}</span><button data-del="${i}" aria-label="Remove"><svg viewBox="0 0 24 24"><path d="M19 6.4 17.6 5 12 10.6 6.4 5 5 6.4 10.6 12 5 17.6 6.4 19 12 13.4 17.6 19 19 17.6 13.4 12z"/></svg></button></li>`).join('');
+    `<li data-i="${i}" class="${i===idx?'cur':''}"><span class="n">${i===idx&&!isPaused()?'♪':i+1}</span><span class="t">${esc(t.title)}<br><small style="color:var(--mute)">${esc(t.artist)}</small></span><span class="d">${fmt(t.dur)}</span><button data-del="${i}" aria-label="${A&&t.uri?'More options':'Remove'}"><svg viewBox="0 0 24 24">${A&&t.uri?'<path d="M12 8a2 2 0 1 0 0-4 2 2 0 0 0 0 4zm0 2a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm0 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"/>':'<path d="M19 6.4 17.6 5 12 10.6 6.4 5 5 6.4 10.6 12 5 17.6 6.4 19 12 13.4 17.6 19 19 17.6 13.4 12z"/>'}</svg></button></li>`).join('');
 }
 
 // ---------- playback engine (HTML audio or Android native) ----------
@@ -247,11 +269,47 @@ au.ontimeupdate=()=>{if(!nat)tick()};
 au.onplay=au.onpause=setIcons;au.onended=()=>{if(!nat)next(true)};
 window.nativeEnded=()=>{ns.playing=false;next(true)};
 window.nativeError=()=>failed();
+function removeTrack(i){
+  const t=tracks[i];if(!t)return;
+  if(t.url&&t.url.startsWith('blob:'))URL.revokeObjectURL(t.url);
+  tracks.splice(i,1);
+  if(i===idx){stopAll();au.removeAttribute('src');idx=-1;nat=false;
+    if(tracks.length)load(Math.min(i,tracks.length-1),false);
+    else{$('title').textContent='Kono gaan select kora nei';$('artist').textContent='Playlist e gaan add koro';setIcons()}}
+  else if(i<idx)idx--;
+  render();
+}
+// row menu: remove from playlist, or delete the file from the phone (Android app)
+let menuFor=null;
+function openMenu(i){
+  menuFor=tracks[i];
+  $('mTitle').textContent=menuFor.title;
+  $('mDel').hidden=!(A&&menuFor.uri);
+  $('mAsk').hidden=true;$('mBtns').hidden=false;
+  $('menu').hidden=false;$('mRemove').focus();
+}
+const closeMenu=()=>{$('menu').hidden=true;menuFor=null};
+$('mCancel').onclick=closeMenu;
+$('menu').onclick=e=>{if(e.target.id==='menu')closeMenu()};
+$('mRemove').onclick=()=>{const i=tracks.indexOf(menuFor);if(i>=0)removeTrack(i);closeMenu()};
+$('mDel').onclick=()=>{$('mBtns').hidden=true;$('mAsk').hidden=false;$('mYes').focus()};
+$('mNo').onclick=()=>{$('mAsk').hidden=true;$('mBtns').hidden=false};
+$('mYes').onclick=()=>{
+  const t=menuFor;closeMenu();if(!t)return;
+  if(tracks[idx]===t){stopAll();setIcons()} // release the file before deleting it
+  pendingDel.set(t.uri,t);A.deleteFile(t.uri);
+};
+const pendingDel=new Map();
+window.nativeDeleted=(uri,ok)=>{
+  const t=pendingDel.get(uri);pendingDel.delete(uri);if(!t)return;
+  const i=tracks.indexOf(t);
+  if(ok){if(i>=0)removeTrack(i);toast('"'+t.title+'" phone theke delete hoyeche')}
+  else toast('Delete kora gelo na');
+};
 list.onclick=e=>{const d=e.target.closest('[data-del]');
-  if(d){const i=+d.dataset.del;if(tracks[i].url&&tracks[i].url.startsWith('blob:'))URL.revokeObjectURL(tracks[i].url);tracks.splice(i,1);
-    if(i===idx){stopAll();au.removeAttribute('src');idx=-1;nat=false;tracks.length?load(Math.min(i,tracks.length-1),false):($('title').textContent='Kono gaan select kora nei',$('artist').textContent='Playlist e gaan add koro',setIcons())}
-    else if(i<idx)idx--;render();return}
+  if(d){const i=+d.dataset.del;(A&&tracks[i].uri)?openMenu(i):removeTrack(i);return}
   const li=e.target.closest('li');if(li)load(+li.dataset.i)};
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('menu').hidden)closeMenu()});
 const drop=$('drop');
 ['dragover','dragenter'].forEach(t=>document.addEventListener(t,e=>{e.preventDefault();drop.classList.add('over')}));
 ['dragleave','drop'].forEach(t=>document.addEventListener(t,e=>{e.preventDefault();drop.classList.remove('over')}));

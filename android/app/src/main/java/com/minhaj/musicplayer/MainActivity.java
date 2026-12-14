@@ -13,7 +13,10 @@ import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.DocumentsContract;
 import android.provider.MediaStore;
+import android.app.PendingIntent;
+import android.app.RecoverableSecurityException;
 import android.provider.OpenableColumns;
 import android.util.Base64;
 import android.webkit.JavascriptInterface;
@@ -31,7 +34,8 @@ import java.util.HashMap;
 import java.util.Map;
 
 public class MainActivity extends Activity {
-    private static final int PICK = 1, PERM = 2;
+    private static final int PICK = 1, PERM = 2, DEL = 3, DEL29 = 4;
+    private String pendingDelete;
     private static final String HOST = "appassets.androidplatform.net";
     private WebView web;
 
@@ -166,9 +170,12 @@ public class MainActivity extends Activity {
             return checkSelfPermission(permName()) == PackageManager.PERMISSION_GRANTED;
         }
         @JavascriptInterface public void requestPerm() {
-            runOnUiThread(() -> requestPermissions(new String[]{ permName() }, PERM));
+            runOnUiThread(() -> requestPermissions(Build.VERSION.SDK_INT <= 28
+                    ? new String[]{ permName(), Manifest.permission.WRITE_EXTERNAL_STORAGE }
+                    : new String[]{ permName() }, PERM));
         }
         @JavascriptInterface public String getTracks() { return scan(); }
+        @JavascriptInterface public void deleteFile(String uri) { runOnUiThread(() -> startDelete(uri)); }
         @JavascriptInterface public void pick() {
             runOnUiThread(() -> {
                 Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -176,6 +183,7 @@ public class MainActivity extends Activity {
                 i.setType("*/*");
                 i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{ "audio/*", "application/ogg", "application/x-flac", "video/3gpp", "audio/midi" });
                 i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
                 try { startActivityForResult(i, PICK); } catch (Exception ignored) { }
             });
         }
@@ -228,6 +236,41 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Deletes a file from the phone. Android 10+ shows its own confirmation dialog. */
+    private void startDelete(String uriStr) {
+        synchronized (lock) { release(); }
+        pendingDelete = uriStr;
+        Uri u = Uri.parse(uriStr);
+        try {
+            if (!"media".equals(u.getAuthority())) { // a file picked with "+ Gaan add"
+                deleted(DocumentsContract.deleteDocument(getContentResolver(), u));
+                return;
+            }
+            if (Build.VERSION.SDK_INT >= 30) {
+                PendingIntent pi = MediaStore.createDeleteRequest(getContentResolver(), java.util.Collections.singletonList(u));
+                startIntentSenderForResult(pi.getIntentSender(), DEL, null, 0, 0, 0);
+                return;
+            }
+            tryDelete(u);
+        } catch (Exception e) {
+            if (Build.VERSION.SDK_INT == 29 && e instanceof RecoverableSecurityException) {
+                try {
+                    startIntentSenderForResult(((RecoverableSecurityException) e).getUserAction().getActionIntent().getIntentSender(), DEL29, null, 0, 0, 0);
+                    return;
+                } catch (Exception ignored) { }
+            }
+            deleted(false);
+        }
+    }
+
+    private void tryDelete(Uri u) { deleted(getContentResolver().delete(u, null, null) > 0); }
+
+    private void deleted(boolean ok) {
+        if (pendingDelete == null) return;
+        js("window.nativeDeleted&&nativeDeleted(" + JSONObject.quote(pendingDelete) + "," + ok + ")");
+        pendingDelete = null;
+    }
+
     private void release() {
         if (mp != null) { try { mp.reset(); mp.release(); } catch (Exception ignored) { } mp = null; }
         prepared = false;
@@ -242,6 +285,12 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
+        if (req == DEL) { deleted(res == RESULT_OK); return; }
+        if (req == DEL29) {
+            if (res == RESULT_OK && pendingDelete != null) { try { tryDelete(Uri.parse(pendingDelete)); } catch (Exception e) { deleted(false); } }
+            else deleted(false);
+            return;
+        }
         if (req != PICK) { super.onActivityResult(req, res, data); return; }
         if (res != RESULT_OK || data == null) return;
         final java.util.List<Uri> uris = new java.util.ArrayList<>();
@@ -251,7 +300,7 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             JSONArray arr = new JSONArray();
             for (Uri u : uris) {
-                try { getContentResolver().takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION); } catch (Exception ignored) { }
+                try { getContentResolver().takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION); } catch (Exception ignored) { }
                 arr.put(describe(u));
             }
             js("window.nativePicked&&nativePicked(" + JSONObject.quote(arr.toString()) + ")");
