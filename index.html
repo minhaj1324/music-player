@@ -82,9 +82,9 @@ kbd{background:#120b2e;border:1px solid var(--line);border-radius:6px;padding:0 
     <div class="plh"><h2>Playlist <span id="count" style="color:var(--mute);font-weight:500;font-size:15px"></span></h2>
       <span style="display:flex;gap:6px"><button id="rescan" hidden title="Abar scan koro" aria-label="Rescan phone"><svg viewBox="0 0 24 24"><path d="M17.65 6.35A7.95 7.95 0 0 0 12 4a8 8 0 1 0 7.75 10h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg></button>
       <button class="add" id="addBtn">+ Gaan add</button></span></div>
-    <input type="file" id="file" accept="audio/*" multiple hidden>
+    <input type="file" id="file" accept="audio/*,.mp3,.m4a,.aac,.wav,.ogg,.oga,.opus,.flac,.webm,.weba,.amr,.awb,.3gp,.3ga,.wma,.mid,.midi,.aif,.aiff,.ape,.mka" multiple hidden>
     <input class="search" id="q" type="search" placeholder="Gaan khujo…" aria-label="Search">
-    <div class="drop" id="drop">MP3 / M4A / WAV / OGG file ekhane drag kore chharo<br>ba <b>+ Gaan add</b> chapo</div>
+    <div class="drop" id="drop">MP3, M4A, FLAC, WAV, OGG, OPUS, AMR… file ekhane drag kore chharo<br>ba <b>+ Gaan add</b> chapo</div>
     <ul id="list"></ul>
     <p class="hint"><kbd>Space</kbd> play/pause · <kbd>←</kbd><kbd>→</kbd> prev/next · <kbd>↑</kbd><kbd>↓</kbd> volume · <kbd>S</kbd> shuffle · <kbd>R</kbd> repeat</p>
   </section>
@@ -96,123 +96,183 @@ kbd{background:#120b2e;border:1px solid var(--line);border-radius:6px;padding:0 
 {
 const $=id=>document.getElementById(id);
 const au=$('au'),app=$('app'),list=$('list');
-let tracks=[],idx=-1,shuffle=false,repeat=0; // 0 off,1 all,2 one
+const A=window.Android||null; // present inside the Android app
+let tracks=[],idx=-1,shuffle=false,repeat=0; // repeat: 0 off,1 all,2 one
 let ctx,an,data;
+let nat=false,ns={pos:0,dur:0,playing:false}; // native (Android MediaPlayer) engine state
+// formats the browser/WebView engine plays; everything else goes to the native player on Android
+const WEB_OK=/\.(mp3|m4a|mp4|aac|wav|ogg|oga|opus|flac|webm|weba)$/i;
+const AUDIO_EXT=/\.(mp3|m4a|mp4|aac|wav|ogg|oga|opus|flac|webm|weba|amr|awb|3gp|3ga|wma|mid|midi|xmf|mxmf|imy|ota|rtttl|aif|aiff|ape|mka|ac3|dts|caf|alac)$/i;
 
-const fmt=s=>{if(!isFinite(s))return'0:00';s=Math.floor(s);return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
-const esc=s=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt=s=>{if(!isFinite(s)||s<0)return'0:00';s=Math.floor(s);return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const parse=name=>{const b=name.replace(/\.[^.]+$/,'').replace(/_/g,' ');const p=b.split(' - ');return p.length>1?{artist:p[0].trim(),title:p.slice(1).join(' - ').trim()}:{artist:'Unknown artist',title:b.trim()}};
+const toast=m=>{$('artist').textContent=m};
 
-function add(files){
+// ---------- adding tracks ----------
+function add(files){ // browser file input / drag-drop
   for(const f of files){
-    if(!f.type.startsWith('audio')&&!/\.(mp3|m4a|wav|ogg|flac|aac|opus)$/i.test(f.name))continue;
-    const t={...parse(f.name),url:URL.createObjectURL(f),dur:0};
+    if(!f.type.startsWith('audio')&&!AUDIO_EXT.test(f.name))continue;
+    const t={...parse(f.name),url:URL.createObjectURL(f),dur:0,name:f.name};
     tracks.push(t);
     const a=new Audio();a.preload='metadata';a.src=t.url;a.onloadedmetadata=()=>{t.dur=a.duration;render()};
   }
-  render();
-  if(idx<0&&tracks.length)load(0,false);
+  done();
 }
+function addNative(list){ // from Android scan or picker
+  const have=new Set(tracks.map(t=>t.uri));
+  for(const s of list){
+    if(have.has(s.uri))continue;
+    const name=s.name||'';
+    const meta=parse(name||s.title||'');
+    tracks.push({title:s.title||meta.title||'Unknown',artist:(!s.artist||s.artist==='<unknown>')?(s.folder||meta.artist):s.artist,
+      url:s.url,uri:s.uri,name,mime:s.mime||'',dur:(s.dur||0)/1000,
+      native:!(WEB_OK.test(name)||/^audio\/(mpeg|mp4|aac|wav|x-wav|ogg|opus|flac|x-flac|webm)$/.test(s.mime||''))});
+  }
+  done();
+}
+function done(){render();if(idx<0&&tracks.length)load(0,false)}
 
 function render(){
   const q=$('q').value.toLowerCase();
   $('drop').style.display=tracks.length?'none':'';
   $('count').textContent=tracks.length?`(${tracks.length})`:'';
   list.innerHTML=tracks.map((t,i)=>({t,i})).filter(({t})=>(t.title+' '+t.artist).toLowerCase().includes(q)).map(({t,i})=>
-    `<li data-i="${i}" class="${i===idx?'cur':''}"><span class="n">${i===idx&&!au.paused?'♪':i+1}</span><span class="t">${esc(t.title)}<br><small style="color:var(--mute)">${esc(t.artist)}</small></span><span class="d">${fmt(t.dur)}</span><button data-del="${i}" aria-label="Remove"><svg viewBox="0 0 24 24"><path d="M19 6.4 17.6 5 12 10.6 6.4 5 5 6.4 10.6 12 5 17.6 6.4 19 12 13.4 17.6 19 19 17.6 13.4 12z"/></svg></button></li>`).join('');
+    `<li data-i="${i}" class="${i===idx?'cur':''}"><span class="n">${i===idx&&!isPaused()?'♪':i+1}</span><span class="t">${esc(t.title)}<br><small style="color:var(--mute)">${esc(t.artist)}</small></span><span class="d">${fmt(t.dur)}</span><button data-del="${i}" aria-label="Remove"><svg viewBox="0 0 24 24"><path d="M19 6.4 17.6 5 12 10.6 6.4 5 5 6.4 10.6 12 5 17.6 6.4 19 12 13.4 17.6 19 19 17.6 13.4 12z"/></svg></button></li>`).join('');
 }
+
+// ---------- playback engine (HTML audio or Android native) ----------
+const isPaused=()=>nat?!ns.playing:au.paused;
+const curTime=()=>nat?ns.pos:au.currentTime;
+const durTime=()=>nat?(ns.dur||(tracks[idx]||{}).dur||0):au.duration;
+function seekTo(s){if(nat)A.nSeek(s);else if(au.duration)au.currentTime=s}
+function stopAll(){au.pause();if(A)A.nStop();ns={pos:0,dur:0,playing:false}}
 
 function load(i,play=true){
   if(!tracks.length)return;
   idx=(i+tracks.length)%tracks.length;
   const t=tracks[idx];
-  au.src=t.url;$('title').textContent=t.title;$('artist').textContent=t.artist;
+  stopAll();
+  nat=!!(A&&t.native&&t.uri);
+  if(nat){au.removeAttribute('src');au.load();A.nLoad(t.uri,play)}
+  else au.src=t.url;
+  $('title').textContent=t.title;$('artist').textContent=t.artist;
   document.title=t.title+' · Music Player';
-  if('mediaSession' in navigator)navigator.mediaSession.metadata=new MediaMetadata({title:t.title,artist:t.artist});
-  render();
-  if(play)doPlay();
+  if('mediaSession' in navigator)try{navigator.mediaSession.metadata=new MediaMetadata({title:t.title,artist:t.artist})}catch(e){}
+  setIcons();
+  if(play&&!nat)doPlay();
 }
-
 function initAudio(){
   if(ctx)return;
-  try{ctx=new (window.AudioContext||window.webkitAudioContext)();const src=ctx.createMediaElementSource(au);an=ctx.createAnalyser();an.fftSize=128;src.connect(an);an.connect(ctx.destination);data=new Uint8Array(an.frequencyBinCount);draw()}catch(e){}
+  try{ctx=new (window.AudioContext||window.webkitAudioContext)();const src=ctx.createMediaElementSource(au);an=ctx.createAnalyser();an.fftSize=128;src.connect(an);an.connect(ctx.destination);data=new Uint8Array(an.frequencyBinCount)}catch(e){}
 }
-async function doPlay(){if(idx<0){$('file').click();return}initAudio();if(ctx&&ctx.state==='suspended')ctx.resume();try{await au.play()}catch(e){}}
-const toggle=()=>au.paused?doPlay():au.pause();
+async function doPlay(){
+  if(idx<0){addClick();return}
+  if(nat){A.nResume();return}
+  initAudio();if(ctx&&ctx.state==='suspended')ctx.resume();
+  try{await au.play()}catch(e){}
+}
+const pause=()=>nat?A.nPause():au.pause();
+const toggle=()=>isPaused()?doPlay():pause();
 
 function next(auto){
   if(!tracks.length)return;
-  if(auto&&repeat===2){au.currentTime=0;doPlay();return}
+  if(auto&&repeat===2){seekTo(0);doPlay();return}
   if(shuffle&&tracks.length>1){let n;do n=Math.floor(Math.random()*tracks.length);while(n===idx);load(n);return}
-  if(auto&&idx===tracks.length-1&&repeat===0){au.pause();au.currentTime=0;return}
+  if(auto&&idx===tracks.length-1&&repeat===0){stopAll();if(!nat)au.currentTime=0;else load(idx,false);setIcons();return}
   load(idx+1);
 }
-const prev=()=>{if(au.currentTime>3)au.currentTime=0;else load(idx-1)};
+const prev=()=>{if(curTime()>3)seekTo(0);else load(idx-1)};
 
+function failed(){ // a track could not be played by either engine
+  const t=tracks[idx];if(!t)return;
+  toast('Ei file ta chalano gelo na — porer gaan e jachhi');
+  setTimeout(()=>{if(tracks[idx]===t)next(false)},1500);
+}
+au.onerror=()=>{
+  if(!au.getAttribute('src'))return;
+  const t=tracks[idx];
+  if(A&&t&&t.uri&&!t.native){t.native=true;load(idx,true);return} // retry with Android's own decoders
+  failed();
+};
+
+let lastPlaying=null;
 function setIcons(){
-  app.classList.toggle('playing',!au.paused);
-  $('pico').innerHTML=au.paused?'<path d="M8 5v14l11-7z"/>':'<path d="M6 5h4v14H6zm8 0h4v14h-4z"/>';
-  $('play').setAttribute('aria-label',au.paused?'Play':'Pause');
+  const p=isPaused();
+  app.classList.toggle('playing',!p);
+  $('pico').innerHTML=p?'<path d="M8 5v14l11-7z"/>':'<path d="M6 5h4v14H6zm8 0h4v14h-4z"/>';
+  $('play').setAttribute('aria-label',p?'Play':'Pause');
   render();
 }
+function tick(){
+  $('cur').textContent=fmt(curTime());$('dur').textContent=fmt(durTime());
+  const d=durTime();if(d>0)$('seek').value=curTime()/d*1000;
+}
 
-function draw(){
+// ---------- visualizer ----------
+function draw(t){
   const c=$('viz'),g=c.getContext('2d');
   const W=c.width=c.clientWidth*devicePixelRatio,H=c.height=c.clientHeight*devicePixelRatio;
   g.clearRect(0,0,W,H);
-  if(an){an.getByteFrequencyData(data);
-    const n=data.length,cx=W/2,cy=H/2,r=Math.min(W,H)*.3;
-    for(let i=0;i<n;i++){const v=data[i]/255,a=i/n*Math.PI*2-Math.PI/2,l=r+v*r*.65;
-      g.strokeStyle=`hsla(${330+i*2},100%,${70+v*20}%,${.35+v*.65})`;g.lineWidth=Math.max(2,W/n*.9);g.lineCap='round';
-      g.beginPath();g.moveTo(cx+Math.cos(a)*r,cy+Math.sin(a)*r);g.lineTo(cx+Math.cos(a)*l,cy+Math.sin(a)*l);g.stroke()}}
+  const n=64,cx=W/2,cy=H/2,r=Math.min(W,H)*.3;
+  let vals=null;
+  if(!nat&&an){an.getByteFrequencyData(data);vals=data}
+  else if(nat&&ns.playing){vals=[];for(let i=0;i<n;i++)vals.push(110+90*Math.abs(Math.sin(t/260+i*.55)*Math.cos(t/410+i*.23)))}
+  if(vals)for(let i=0;i<vals.length;i++){const v=vals[i]/255,a=i/vals.length*Math.PI*2-Math.PI/2,l=r+v*r*.65;
+    g.strokeStyle=`hsla(${330+i*2},100%,${70+v*20}%,${.35+v*.65})`;g.lineWidth=Math.max(2,W/vals.length*.9);g.lineCap='round';
+    g.beginPath();g.moveTo(cx+Math.cos(a)*r,cy+Math.sin(a)*r);g.lineTo(cx+Math.cos(a)*l,cy+Math.sin(a)*l);g.stroke()}
+  if(nat&&A){try{ns=JSON.parse(A.nState())}catch(e){}tick();if(ns.playing!==lastPlaying){lastPlaying=ns.playing;setIcons()}}
   requestAnimationFrame(draw);
 }
+requestAnimationFrame(draw);
 
-// events
-$('addBtn').onclick=()=>$('file').click();
+// ---------- events ----------
+const addClick=()=>A?A.pick():$('file').click();
+$('addBtn').onclick=addClick;
 $('file').onchange=e=>{add(e.target.files);e.target.value=''};
 $('play').onclick=toggle;$('next').onclick=()=>next(false);$('prev').onclick=prev;
 $('shuf').onclick=()=>{shuffle=!shuffle;$('shuf').classList.toggle('on',shuffle)};
 $('rep').onclick=()=>{repeat=(repeat+1)%3;$('rep').classList.toggle('on',repeat>0);$('rep').title=['Repeat off','Repeat all','Repeat one'][repeat]+' (R)';
   $('rico').innerHTML='<path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z"/>'+(repeat===2?'<text x="12" y="15" font-size="7" text-anchor="middle" fill="currentColor">1</text>':'')};
-$('vol').oninput=e=>au.volume=e.target.value/100;au.volume=.8;
-$('seek').oninput=e=>{if(au.duration)au.currentTime=e.target.value/1000*au.duration};
+const setVol=v=>{au.volume=v;if(A)A.nVolume(v)};
+$('vol').oninput=e=>setVol(e.target.value/100);setVol(.8);
+$('seek').oninput=e=>{const d=durTime();if(d)seekTo(e.target.value/1000*d)};
 $('q').oninput=render;
-au.ontimeupdate=()=>{$('cur').textContent=fmt(au.currentTime);$('dur').textContent=fmt(au.duration);if(au.duration)$('seek').value=au.currentTime/au.duration*1000};
-au.onplay=au.onpause=setIcons;au.onended=()=>next(true);
+au.ontimeupdate=()=>{if(!nat)tick()};
+au.onplay=au.onpause=setIcons;au.onended=()=>{if(!nat)next(true)};
+window.nativeEnded=()=>{ns.playing=false;next(true)};
+window.nativeError=()=>failed();
 list.onclick=e=>{const d=e.target.closest('[data-del]');
-  if(d){const i=+d.dataset.del;URL.revokeObjectURL(tracks[i].url);tracks.splice(i,1);
-    if(i===idx){au.pause();au.removeAttribute('src');idx=-1;tracks.length?load(Math.min(i,tracks.length-1),false):($('title').textContent='Kono gaan select kora nei',$('artist').textContent='Playlist e gaan add koro')}
+  if(d){const i=+d.dataset.del;if(tracks[i].url&&tracks[i].url.startsWith('blob:'))URL.revokeObjectURL(tracks[i].url);tracks.splice(i,1);
+    if(i===idx){stopAll();au.removeAttribute('src');idx=-1;nat=false;tracks.length?load(Math.min(i,tracks.length-1),false):($('title').textContent='Kono gaan select kora nei',$('artist').textContent='Playlist e gaan add koro',setIcons())}
     else if(i<idx)idx--;render();return}
   const li=e.target.closest('li');if(li)load(+li.dataset.i)};
 const drop=$('drop');
 ['dragover','dragenter'].forEach(t=>document.addEventListener(t,e=>{e.preventDefault();drop.classList.add('over')}));
 ['dragleave','drop'].forEach(t=>document.addEventListener(t,e=>{e.preventDefault();drop.classList.remove('over')}));
 document.addEventListener('drop',e=>add(e.dataTransfer.files));
-document.addEventListener('keydown',e=>{if(e.target.tagName==='INPUT'&&e.target.type!=='range')return;
+document.addEventListener('keydown',e=>{if(e.target.tagName==='INPUT')return;
   const k=e.key;if(k===' '){e.preventDefault();toggle()}else if(k==='ArrowRight')next(false);else if(k==='ArrowLeft')prev();
-  else if(k==='ArrowUp'){e.preventDefault();$('vol').value=Math.min(100,+$('vol').value+5);au.volume=$('vol').value/100}
-  else if(k==='ArrowDown'){e.preventDefault();$('vol').value=Math.max(0,+$('vol').value-5);au.volume=$('vol').value/100}
+  else if(k==='ArrowUp'){e.preventDefault();$('vol').value=Math.min(100,+$('vol').value+5);setVol($('vol').value/100)}
+  else if(k==='ArrowDown'){e.preventDefault();$('vol').value=Math.max(0,+$('vol').value-5);setVol($('vol').value/100)}
   else if(k==='s'||k==='S')$('shuf').click();else if(k==='r'||k==='R')$('rep').click()});
-if('mediaSession' in navigator){navigator.mediaSession.setActionHandler('play',doPlay);navigator.mediaSession.setActionHandler('pause',()=>au.pause());
-  navigator.mediaSession.setActionHandler('nexttrack',()=>next(false));navigator.mediaSession.setActionHandler('previoustrack',prev)}
-// Android app: auto-import every audio file on the phone
+if('mediaSession' in navigator)try{navigator.mediaSession.setActionHandler('play',doPlay);navigator.mediaSession.setActionHandler('pause',pause);
+  navigator.mediaSession.setActionHandler('nexttrack',()=>next(false));navigator.mediaSession.setActionHandler('previoustrack',prev)}catch(e){}
+
+// ---------- Android: auto-import every audio file on the phone ----------
 function nativeScan(){
-  if(!window.Android)return;
-  let found=[];try{found=JSON.parse(Android.getTracks())}catch(e){}
-  const have=new Set(tracks.map(t=>t.url));
-  for(const s of found){const url='/media/'+s.id;if(have.has(url))continue;
-    tracks.push({title:s.title||'Unknown',artist:(!s.artist||s.artist==='<unknown>')?'Unknown artist':s.artist,url,dur:(s.dur||0)/1000})}
-  $('drop').innerHTML=found.length?'':'Phone e kono gaan pawa jayni.<br><b>+ Gaan add</b> diye nijei select koro.';
-  render();
-  if(idx<0&&tracks.length)load(0,false);
+  if(!A)return;
+  let found=[];try{found=JSON.parse(A.getTracks())}catch(e){}
+  $('drop').innerHTML=found.length?'':'Phone e kono audio file pawa jayni.<br><b>+ Gaan add</b> diye nijei select koro.';
+  addNative(found);
 }
 window.nativeScan=nativeScan;
-window.nativeDenied=()=>{$('drop').innerHTML='Gaan khujte permission lagbe.<br><button class="add" id="perm" style="margin-top:12px">Permission dao</button>';$('perm').onclick=()=>Android.requestPerm()};
-if(window.Android){
-  const r=$('rescan');r.hidden=false;r.onclick=()=>Android.hasPerm()?nativeScan():Android.requestPerm();
-  $('drop').textContent='Phone er gaan khujchhi…';
-  Android.hasPerm()?nativeScan():Android.requestPerm();
+window.nativePicked=json=>{try{addNative(JSON.parse(json))}catch(e){}};
+window.nativeDenied=()=>{$('drop').innerHTML='Audio file khujte permission lagbe.<br><button class="add" id="perm" style="margin-top:12px">Permission dao</button>';$('perm').onclick=()=>A.requestPerm()};
+if(A){
+  const r=$('rescan');r.hidden=false;r.onclick=()=>A.hasPerm()?nativeScan():A.requestPerm();
+  $('drop').textContent='Phone er audio file khujchhi…';
+  A.hasPerm()?nativeScan():A.requestPerm();
 }
 render();
 }

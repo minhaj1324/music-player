@@ -7,13 +7,16 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
+import android.media.AudioAttributes;
+import android.media.MediaMetadataRetriever;
+import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.MediaStore;
+import android.provider.OpenableColumns;
+import android.util.Base64;
 import android.webkit.JavascriptInterface;
-import android.webkit.ValueCallback;
-import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
@@ -31,11 +34,18 @@ public class MainActivity extends Activity {
     private static final int PICK = 1, PERM = 2;
     private static final String HOST = "appassets.androidplatform.net";
     private WebView web;
-    private ValueCallback<Uri[]> pending;
+
+    // native player for formats the WebView cannot decode (AMR, 3GP, MIDI, ...)
+    private final Object lock = new Object();
+    private MediaPlayer mp;
+    private boolean prepared, wantPlay;
+    private float volume = 0.8f;
 
     private String permName() {
         return Build.VERSION.SDK_INT >= 33 ? Manifest.permission.READ_MEDIA_AUDIO : Manifest.permission.READ_EXTERNAL_STORAGE;
     }
+
+    private void js(String code) { runOnUiThread(() -> web.evaluateJavascript(code, null)); }
 
     @Override
     protected void onCreate(Bundle state) {
@@ -53,7 +63,11 @@ public class MainActivity extends Activity {
                 if (!HOST.equals(u.getHost())) return null;
                 String path = u.getPath() == null ? "/" : u.getPath();
                 try {
-                    if (path.startsWith("/media/")) return media(Long.parseLong(path.substring(7)), r.getRequestHeaders());
+                    if (path.startsWith("/media/"))
+                        return stream(ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                                Long.parseLong(path.substring(7))), r.getRequestHeaders());
+                    if (path.startsWith("/c/"))
+                        return stream(Uri.parse(new String(Base64.decode(path.substring(3), Base64.URL_SAFE | Base64.NO_WRAP), "UTF-8")), r.getRequestHeaders());
                     if (path.equals("/") || path.equals("/index.html"))
                         return new WebResourceResponse("text/html", "utf-8", getAssets().open("index.html"));
                 } catch (Exception e) {
@@ -62,40 +76,24 @@ public class MainActivity extends Activity {
                 return null;
             }
         });
-        web.setWebChromeClient(new WebChromeClient() {
-            @Override
-            public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
-                if (pending != null) pending.onReceiveValue(null);
-                pending = cb;
-                Intent i = new Intent(Intent.ACTION_GET_CONTENT);
-                i.addCategory(Intent.CATEGORY_OPENABLE);
-                i.setType("audio/*");
-                i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-                try { startActivityForResult(Intent.createChooser(i, "Gaan select koro"), PICK); }
-                catch (Exception e) { pending = null; return false; }
-                return true;
-            }
-        });
         setContentView(web);
         web.loadUrl("https://" + HOST + "/index.html");
     }
 
-    /** Streams one song from MediaStore, with byte-range support so seeking works. */
-    private WebResourceResponse media(long id, Map<String, String> req) throws Exception {
-        Uri uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id);
+    /** Streams a content:// audio file to the WebView, with byte ranges so seeking works. */
+    private WebResourceResponse stream(Uri uri, Map<String, String> req) throws Exception {
         String mime = getContentResolver().getType(uri);
         if (mime == null) mime = "audio/mpeg";
         AssetFileDescriptor fd = getContentResolver().openAssetFileDescriptor(uri, "r");
         long size = fd.getLength();
         InputStream in = fd.createInputStream();
-        long start = 0;
         String range = null;
         for (Map.Entry<String, String> e : req.entrySet())
             if (e.getKey().equalsIgnoreCase("Range")) range = e.getValue();
         Map<String, String> h = new HashMap<>();
         h.put("Accept-Ranges", "bytes");
-        h.put("Access-Control-Allow-Origin", "*");
         if (range != null && range.startsWith("bytes=") && size > 0) {
+            long start = 0;
             String a = range.substring(6).split("-")[0].trim();
             if (!a.isEmpty()) start = Math.min(Long.parseLong(a), size - 1);
             long skipped = 0;
@@ -108,26 +106,59 @@ public class MainActivity extends Activity {
         return new WebResourceResponse(mime, null, 200, "OK", h, in);
     }
 
+    /** Every audio file MediaStore knows about: songs, recordings, voice notes, ringtones — no filter. */
     private String scan() {
         JSONArray arr = new JSONArray();
-        String[] cols = { MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE,
-                MediaStore.Audio.Media.ARTIST, MediaStore.Audio.Media.DURATION };
-        String sel = MediaStore.Audio.Media.DURATION + " >= 10000 AND "
-                + MediaStore.Audio.Media.IS_RINGTONE + " = 0 AND "
-                + MediaStore.Audio.Media.IS_NOTIFICATION + " = 0 AND "
-                + MediaStore.Audio.Media.IS_ALARM + " = 0";
-        try (Cursor c = getContentResolver().query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, cols, sel, null,
+        String[] cols = { MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.ARTIST,
+                MediaStore.Audio.Media.DURATION, MediaStore.Audio.Media.DISPLAY_NAME, MediaStore.Audio.Media.MIME_TYPE,
+                MediaStore.Audio.Media.DATA };
+        try (Cursor c = getContentResolver().query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, cols, null, null,
                 MediaStore.Audio.Media.TITLE + " COLLATE NOCASE ASC")) {
             if (c != null) while (c.moveToNext()) {
+                long id = c.getLong(0);
                 JSONObject o = new JSONObject();
-                o.put("id", c.getLong(0));
+                o.put("uri", ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id).toString());
+                o.put("url", "/media/" + id);
                 o.put("title", c.getString(1));
                 o.put("artist", c.getString(2));
                 o.put("dur", c.getLong(3));
+                o.put("name", c.getString(4));
+                o.put("mime", c.getString(5));
+                String data = c.getString(6);
+                if (data != null) {
+                    String[] parts = data.split("/");
+                    if (parts.length > 1) o.put("folder", parts[parts.length - 2]);
+                }
                 arr.put(o);
             }
         } catch (Exception ignored) { }
         return arr.toString();
+    }
+
+    private JSONObject describe(Uri uri) {
+        JSONObject o = new JSONObject();
+        try {
+            String name = null;
+            try (Cursor c = getContentResolver().query(uri, new String[]{ OpenableColumns.DISPLAY_NAME }, null, null, null)) {
+                if (c != null && c.moveToFirst()) name = c.getString(0);
+            }
+            long dur = 0;
+            try {
+                MediaMetadataRetriever m = new MediaMetadataRetriever();
+                m.setDataSource(this, uri);
+                String d = m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
+                if (d != null) dur = Long.parseLong(d);
+                o.put("title", m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE));
+                o.put("artist", m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST));
+                m.release();
+            } catch (Exception ignored) { }
+            o.put("uri", uri.toString());
+            o.put("url", "/c/" + Base64.encodeToString(uri.toString().getBytes("UTF-8"), Base64.URL_SAFE | Base64.NO_WRAP));
+            o.put("name", name == null ? "" : name);
+            o.put("mime", getContentResolver().getType(uri));
+            o.put("dur", dur);
+        } catch (Exception ignored) { }
+        return o;
     }
 
     class Bridge {
@@ -138,29 +169,96 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> requestPermissions(new String[]{ permName() }, PERM));
         }
         @JavascriptInterface public String getTracks() { return scan(); }
+        @JavascriptInterface public void pick() {
+            runOnUiThread(() -> {
+                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.setType("*/*");
+                i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{ "audio/*", "application/ogg", "application/x-flac", "video/3gpp", "audio/midi" });
+                i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                try { startActivityForResult(i, PICK); } catch (Exception ignored) { }
+            });
+        }
+
+        // --- native player ---
+        @JavascriptInterface public void nLoad(String uri, boolean autoplay) {
+            synchronized (lock) {
+                release();
+                prepared = false;
+                wantPlay = autoplay;
+                try {
+                    mp = new MediaPlayer();
+                    mp.setAudioAttributes(new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build());
+                    mp.setDataSource(MainActivity.this, Uri.parse(uri));
+                    final MediaPlayer me = mp;
+                    mp.setOnPreparedListener(p -> { synchronized (lock) {
+                        if (p != mp) return;
+                        prepared = true; p.setVolume(volume, volume);
+                        if (wantPlay) p.start();
+                    } });
+                    mp.setOnCompletionListener(p -> { if (p == mp) js("window.nativeEnded&&nativeEnded()"); });
+                    mp.setOnErrorListener((p, w, x) -> { if (p == mp) js("window.nativeError&&nativeError()"); return true; });
+                    mp.prepareAsync();
+                } catch (Exception e) {
+                    release();
+                    js("window.nativeError&&nativeError()");
+                }
+            }
+        }
+        @JavascriptInterface public void nResume() {
+            synchronized (lock) { wantPlay = true; if (mp != null && prepared) mp.start(); }
+        }
+        @JavascriptInterface public void nPause() {
+            synchronized (lock) { wantPlay = false; if (mp != null && prepared && mp.isPlaying()) mp.pause(); }
+        }
+        @JavascriptInterface public void nSeek(double sec) {
+            synchronized (lock) { if (mp != null && prepared) mp.seekTo((int) (sec * 1000)); }
+        }
+        @JavascriptInterface public void nVolume(double v) {
+            synchronized (lock) { volume = (float) v; if (mp != null) mp.setVolume(volume, volume); }
+        }
+        @JavascriptInterface public void nStop() { synchronized (lock) { release(); } }
+        @JavascriptInterface public String nState() {
+            synchronized (lock) {
+                if (mp == null || !prepared) return "{\"pos\":0,\"dur\":0,\"playing\":" + (mp != null && wantPlay) + "}";
+                return "{\"pos\":" + mp.getCurrentPosition() / 1000.0 + ",\"dur\":" + Math.max(0, mp.getDuration()) / 1000.0
+                        + ",\"playing\":" + mp.isPlaying() + "}";
+            }
+        }
+    }
+
+    private void release() {
+        if (mp != null) { try { mp.reset(); mp.release(); } catch (Exception ignored) { } mp = null; }
+        prepared = false;
     }
 
     @Override
     public void onRequestPermissionsResult(int req, String[] p, int[] g) {
         if (req != PERM) return;
         boolean ok = g.length > 0 && g[0] == PackageManager.PERMISSION_GRANTED;
-        web.evaluateJavascript(ok ? "window.nativeScan&&nativeScan()" : "window.nativeDenied&&nativeDenied()", null);
+        js(ok ? "window.nativeScan&&nativeScan()" : "window.nativeDenied&&nativeDenied()");
     }
 
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
-        if (req != PICK || pending == null) { super.onActivityResult(req, res, data); return; }
-        Uri[] out = null;
-        if (res == RESULT_OK && data != null) {
-            if (data.getClipData() != null) {
-                int n = data.getClipData().getItemCount();
-                out = new Uri[n];
-                for (int k = 0; k < n; k++) out[k] = data.getClipData().getItemAt(k).getUri();
-            } else if (data.getData() != null) out = new Uri[]{ data.getData() };
-        }
-        pending.onReceiveValue(out);
-        pending = null;
+        if (req != PICK) { super.onActivityResult(req, res, data); return; }
+        if (res != RESULT_OK || data == null) return;
+        final java.util.List<Uri> uris = new java.util.ArrayList<>();
+        if (data.getClipData() != null)
+            for (int k = 0; k < data.getClipData().getItemCount(); k++) uris.add(data.getClipData().getItemAt(k).getUri());
+        else if (data.getData() != null) uris.add(data.getData());
+        new Thread(() -> {
+            JSONArray arr = new JSONArray();
+            for (Uri u : uris) {
+                try { getContentResolver().takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION); } catch (Exception ignored) { }
+                arr.put(describe(u));
+            }
+            js("window.nativePicked&&nativePicked(" + JSONObject.quote(arr.toString()) + ")");
+        }).start();
     }
 
     @Override public void onBackPressed() { moveTaskToBack(true); }
+
+    @Override protected void onDestroy() { synchronized (lock) { release(); } super.onDestroy(); }
 }
