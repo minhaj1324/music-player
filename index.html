@@ -153,7 +153,7 @@ function load(i,play=true){
   idx=(i+tracks.length)%tracks.length;
   const t=tracks[idx];
   stopAll();
-  nat=!!(A&&t.native&&t.uri);
+  nat=!!(A&&t.uri); // inside the app every phone file plays through Android's own player: instant start, every format
   if(nat){au.removeAttribute('src');au.load();A.nLoad(t.uri,play)}
   else au.src=t.url;
   $('title').textContent=t.title;$('artist').textContent=t.artist;
@@ -202,7 +202,12 @@ function setIcons(){
   app.classList.toggle('playing',!p);
   $('pico').innerHTML=p?'<path d="M8 5v14l11-7z"/>':'<path d="M6 5h4v14H6zm8 0h4v14h-4z"/>';
   $('play').setAttribute('aria-label',p?'Play':'Pause');
-  render();
+  markCur();
+}
+function markCur(){
+  for(const li of list.querySelectorAll('li.cur')){li.classList.remove('cur');li.firstChild.textContent=+li.dataset.i+1}
+  const li=list.querySelector(`li[data-i="${idx}"]`);
+  if(li){li.classList.add('cur');li.firstChild.textContent=isPaused()?idx+1:'♪'}
 }
 function tick(){
   $('cur').textContent=fmt(curTime());$('dur').textContent=fmt(durTime());
