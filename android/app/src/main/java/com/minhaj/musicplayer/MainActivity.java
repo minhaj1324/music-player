@@ -19,7 +19,11 @@ import android.app.PendingIntent;
 import android.app.RecoverableSecurityException;
 import android.provider.OpenableColumns;
 import android.util.Base64;
+import android.os.Handler;
+import android.os.Looper;
 import android.webkit.JavascriptInterface;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
@@ -34,7 +38,10 @@ import java.util.HashMap;
 import java.util.Map;
 
 public class MainActivity extends Activity {
-    private static final int PICK = 1, PERM = 2, DEL = 3, DEL29 = 4;
+    private static final int PICK = 1, PERM = 2, DEL = 3, DEL29 = 4, IMG = 5;
+    private ValueCallback<Uri[]> imgCb;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final Runnable sleeper = () -> { synchronized (lock) { if (mp != null && prepared && mp.isPlaying()) mp.pause(); wantPlay = false; } js("window.nativeSleep&&nativeSleep()"); };
     private String pendingDelete;
     private static final String HOST = "appassets.androidplatform.net";
     private WebView web;
@@ -72,12 +79,27 @@ public class MainActivity extends Activity {
                                 Long.parseLong(path.substring(7))), r.getRequestHeaders());
                     if (path.startsWith("/c/"))
                         return stream(Uri.parse(new String(Base64.decode(path.substring(3), Base64.URL_SAFE | Base64.NO_WRAP), "UTF-8")), r.getRequestHeaders());
+                    if (path.startsWith("/art/"))
+                        return art(Uri.parse(new String(Base64.decode(path.substring(5), Base64.URL_SAFE | Base64.NO_WRAP), "UTF-8")));
                     if (path.equals("/") || path.equals("/index.html"))
                         return new WebResourceResponse("text/html", "utf-8", getAssets().open("index.html"));
                 } catch (Exception e) {
                     return new WebResourceResponse("text/plain", "utf-8", 404, "Not Found", null, null);
                 }
                 return null;
+            }
+        });
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
+                if (imgCb != null) imgCb.onReceiveValue(null);
+                imgCb = cb;
+                Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.setType("image/*");
+                try { startActivityForResult(Intent.createChooser(i, "Chobi bachho"), IMG); }
+                catch (Exception e) { imgCb = null; return false; }
+                return true;
             }
         });
         setContentView(web);
@@ -108,6 +130,30 @@ public class MainActivity extends Activity {
         }
         if (size > 0) h.put("Content-Length", String.valueOf(size));
         return new WebResourceResponse(mime, null, 200, "OK", h, in);
+    }
+
+    /** Cover picture embedded in a song (or Android's thumbnail); 404 when there is none. */
+    private WebResourceResponse art(Uri uri) {
+        byte[] pic = null;
+        try {
+            MediaMetadataRetriever m = new MediaMetadataRetriever();
+            m.setDataSource(this, uri);
+            pic = m.getEmbeddedPicture();
+            m.release();
+        } catch (Exception ignored) { }
+        if (pic == null && Build.VERSION.SDK_INT >= 29) {
+            try {
+                android.graphics.Bitmap b = getContentResolver().loadThumbnail(uri, new android.util.Size(512, 512), null);
+                java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream();
+                b.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, o);
+                pic = o.toByteArray();
+            } catch (Exception ignored) { }
+        }
+        if (pic == null || pic.length == 0) return new WebResourceResponse("text/plain", "utf-8", 404, "Not Found", null, null);
+        String mime = (pic.length > 3 && (pic[0] & 0xff) == 0x89) ? "image/png" : "image/jpeg";
+        Map<String, String> h = new HashMap<>();
+        h.put("Cache-Control", "max-age=86400");
+        return new WebResourceResponse(mime, null, 200, "OK", h, new java.io.ByteArrayInputStream(pic));
     }
 
     /** Every audio file MediaStore knows about: songs, recordings, voice notes, ringtones — no filter. */
@@ -227,6 +273,11 @@ public class MainActivity extends Activity {
             synchronized (lock) { volume = (float) v; if (mp != null) mp.setVolume(volume, volume); }
         }
         @JavascriptInterface public void nStop() { synchronized (lock) { release(); } }
+        /** Sleep timer kept on the Android side too, so it fires even if the page is paused. 0 cancels. */
+        @JavascriptInterface public void nSleep(double ms) {
+            main.removeCallbacks(sleeper);
+            if (ms > 0) main.postDelayed(sleeper, (long) ms);
+        }
         @JavascriptInterface public String nState() {
             synchronized (lock) {
                 if (mp == null || !prepared) return "{\"pos\":0,\"dur\":0,\"playing\":" + (mp != null && wantPlay) + "}";
@@ -285,6 +336,11 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
+        if (req == IMG) {
+            if (imgCb != null) imgCb.onReceiveValue(res == RESULT_OK && data != null && data.getData() != null ? new Uri[]{ data.getData() } : null);
+            imgCb = null;
+            return;
+        }
         if (req == DEL) { deleted(res == RESULT_OK); return; }
         if (req == DEL29) {
             if (res == RESULT_OK && pendingDelete != null) { try { tryDelete(Uri.parse(pendingDelete)); } catch (Exception e) { deleted(false); } }

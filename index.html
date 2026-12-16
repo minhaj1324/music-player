@@ -19,7 +19,20 @@ h1{font:800 32px/1.05 Outfit,sans-serif;margin:0 0 4px;grid-column:1/-1}
 .card{background:var(--card);border:1px solid var(--line);border-radius:22px;padding:20px}
 .art{position:relative;aspect-ratio:1/1;border-radius:18px;overflow:hidden;background:linear-gradient(135deg,#ff5d8f,#7b4dff 55%,#2bd2ff)}
 .art canvas{position:absolute;inset:0;width:100%;height:100%}
-.disc{position:absolute;inset:22%;border-radius:50%;background:radial-gradient(circle,#120b2e 0 14%,#ffffff22 15% 16%,#120b2e 17% 100%);box-shadow:0 10px 40px #0008;animation:spin 6s linear infinite;animation-play-state:paused}
+.art .bg{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;filter:blur(22px) brightness(.55);transform:scale(1.25)}
+.disc{position:absolute;inset:20%;border-radius:50%;overflow:hidden;background:#120b2e;box-shadow:0 10px 40px #0008,0 0 0 6px #ffffff18;animation:spin 14s linear infinite;animation-play-state:paused}
+.disc img{width:100%;height:100%;object-fit:cover;display:block}
+.disc::after{content:"";position:absolute;inset:44%;border-radius:50%;background:#120b2e;box-shadow:0 0 0 3px #ffffff33}
+.pic{position:absolute;right:10px;bottom:10px;width:44px;height:44px;background:#0007;backdrop-filter:blur(4px)}
+.pic svg{width:20px;height:20px}
+.sleep{display:flex;justify-content:center;margin:0 0 6px}
+.pill{border-radius:999px;width:auto;height:36px;padding:0 14px;font-size:14px;background:#ffffff12;color:var(--acc2)}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.grid .opt{text-align:center;padding:0}
+.opt.sel{outline:2px solid var(--acc2)}
+.row{display:flex;gap:6px;margin-top:6px}
+.row input{flex:1;font:inherit;font-size:16px;color:var(--ink);background:#120b2e;border:1px solid var(--line);border-radius:12px;padding:0 12px;height:48px}
+.row .opt{width:auto;padding:0 18px;margin:0}
 .playing .disc{animation-play-state:running}
 @keyframes spin{to{transform:rotate(360deg)}}
 .title{font:600 22px/1.25 "Hind Siliguri",Outfit,sans-serif;margin:16px 0 2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -71,7 +84,8 @@ kbd{background:#120b2e;border:1px solid var(--line);border-radius:6px;padding:0 
   <p class="sub">Nijer gaan add koro — sob kichu tomar browser ei chole, kono upload hoy na.</p>
 
   <section class="card">
-    <div class="art"><canvas id="viz"></canvas><div class="disc"></div></div>
+    <div class="art"><img class="bg" id="bgImg" alt=""><canvas id="viz"></canvas><div class="disc"><img id="cover" alt="Gaan er chobi"></div>
+      <button class="pic" id="picBtn" title="Chobi bodlao" aria-label="Chobi bodlao"><svg viewBox="0 0 24 24"><path d="M21 19V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2zM8.5 13.5l2.5 3 3.5-4.5 4.5 6H5l3.5-4.5z"/></svg></button></div>
     <p class="title" id="title">Kono gaan select kora nei</p>
     <p class="artist" id="artist">Playlist e gaan add koro</p>
     <div class="seek"><span id="cur">0:00</span><input type="range" id="seek" min="0" max="1000" value="0" aria-label="Seek"><span id="dur">0:00</span></div>
@@ -81,7 +95,9 @@ kbd{background:#120b2e;border:1px solid var(--line);border-radius:6px;padding:0 
       <button id="play" class="big" title="Play/Pause (Space)" aria-label="Play"><svg viewBox="0 0 24 24" id="pico"><path d="M8 5v14l11-7z"/></svg></button>
       <button id="next" title="Next (→)" aria-label="Next"><svg viewBox="0 0 24 24"><path d="m6 18 8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg></button>
       <button id="rep" title="Repeat (R)" aria-label="Repeat"><svg viewBox="0 0 24 24" id="rico"><path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z"/></svg></button>
+      <button id="tmr" title="Sleep timer" aria-label="Sleep timer"><svg viewBox="0 0 24 24"><path d="M15 1H9v2h6V1zm-4 13h2V8h-2v6zm8.03-6.61 1.42-1.42c-.43-.51-.9-.99-1.41-1.41l-1.42 1.42A8.96 8.96 0 0 0 12 4a9 9 0 1 0 9 9c0-2.12-.74-4.07-1.97-5.61zM12 20a7 7 0 1 1 0-14 7 7 0 0 1 0 14z"/></svg></button>
     </div>
+    <div class="sleep"><button class="pill" id="tLeft" hidden></button></div>
     <div class="vol"><svg viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4z"/></svg><input type="range" id="vol" min="0" max="100" value="80" aria-label="Volume"></div>
   </section>
 
@@ -112,6 +128,26 @@ kbd{background:#120b2e;border:1px solid var(--line);border-radius:6px;padding:0 
     </div>
   </div>
 </div>
+<div id="tSheet" class="sheet" hidden role="dialog" aria-modal="true" aria-labelledby="tHead">
+  <div class="panel">
+    <p class="mt" id="tHead">Sleep timer — koto khon cholbe?</p>
+    <div class="grid" id="tOpts"></div>
+    <div class="row"><input id="tMin" type="number" min="1" max="600" inputmode="numeric" placeholder="Nijer moto minute"><button class="opt" id="tSet">Set</button></div>
+    <button class="opt" id="tEnd">Ei gaan sesh hole bondho</button>
+    <button class="opt danger" id="tOff" hidden>Timer bondho koro</button>
+    <button class="opt" id="tClose">Batil</button>
+  </div>
+</div>
+<div id="pSheet" class="sheet" hidden role="dialog" aria-modal="true">
+  <div class="panel">
+    <p class="mt">Player er chobi</p>
+    <button class="opt" id="pPick">Gallery theke chobi dao</button>
+    <button class="opt" id="pReset">Default chobi</button>
+    <button class="opt" id="pClose">Batil</button>
+    <p class="warn" style="margin-top:10px">Gaan e nijer cover chobi thakle seta age dekhabe.</p>
+  </div>
+</div>
+<input type="file" id="picFile" accept="image/*" hidden>
 <audio id="au" preload="metadata"></audio>
 
 <script>
@@ -180,6 +216,7 @@ function load(i,play=true){
   else au.src=t.url;
   $('title').textContent=t.title;$('artist').textContent=t.artist;
   document.title=t.title+' · Music Player';
+  setArt();
   if('mediaSession' in navigator)try{navigator.mediaSession.metadata=new MediaMetadata({title:t.title,artist:t.artist})}catch(e){}
   setIcons();
   if(play&&!nat)doPlay();
@@ -266,8 +303,79 @@ $('vol').oninput=e=>setVol(e.target.value/100);setVol(.8);
 $('seek').oninput=e=>{const d=durTime();if(d)seekTo(e.target.value/1000*d)};
 $('q').oninput=render;
 au.ontimeupdate=()=>{if(!nat)tick()};
-au.onplay=au.onpause=setIcons;au.onended=()=>{if(!nat)next(true)};
-window.nativeEnded=()=>{ns.playing=false;next(true)};
+au.onplay=au.onpause=setIcons;au.onended=()=>{if(nat)return;if(endTimerHit())return;next(true)};
+window.nativeEnded=()=>{ns.playing=false;if(endTimerHit())return;next(true)};
+
+// ---------- picture ----------
+const DEF_ART='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff5d8f"/><stop offset=".55" stop-color="#7b4dff"/><stop offset="1" stop-color="#2bd2ff"/></linearGradient></defs><rect width="400" height="400" fill="url(#g)"/><g fill="#fff" opacity=".9"><path d="M250 90v150a42 42 0 1 1-24-38V130l-86 20v118a42 42 0 1 1-24-38V120z"/></g><circle cx="320" cy="80" r="26" fill="#ffb347" opacity=".85"/></svg>');
+let myPic=null;try{myPic=localStorage.getItem('mpPic')}catch(e){}
+const b64=u=>btoa(unescape(encodeURIComponent(u))).replace(/\+/g,'-').replace(/\//g,'_');
+function setArt(){
+  const t=tracks[idx];
+  const list=[];
+  if(A&&t&&t.uri)list.push('/art/'+b64(t.uri));
+  if(myPic)list.push(myPic);
+  list.push(DEF_ART);
+  let k=0;const img=$('cover');
+  img.onerror=()=>{if(++k<list.length){img.src=list[k];$('bgImg').src=list[k]}};
+  img.src=list[0];$('bgImg').src=list[0];
+}
+$('bgImg').onerror=function(){this.removeAttribute('src')};
+$('picBtn').onclick=()=>{$('pSheet').hidden=false;$('pPick').focus()};
+$('pClose').onclick=()=>$('pSheet').hidden=true;
+$('pSheet').onclick=e=>{if(e.target.id==='pSheet')$('pSheet').hidden=true};
+$('pPick').onclick=()=>{$('pSheet').hidden=true;$('picFile').click()};
+$('pReset').onclick=()=>{myPic=null;try{localStorage.removeItem('mpPic')}catch(e){}$('pSheet').hidden=true;setArt()};
+$('picFile').onchange=e=>{
+  const f=e.target.files[0];e.target.value='';if(!f)return;
+  const im=new Image();im.onload=()=>{
+    const z=Math.min(1,800/Math.max(im.width,im.height)),c=document.createElement('canvas');
+    c.width=Math.round(im.width*z);c.height=Math.round(im.height*z);c.getContext('2d').drawImage(im,0,0,c.width,c.height);
+    myPic=c.toDataURL('image/jpeg',.85);try{localStorage.setItem('mpPic',myPic)}catch(e){}
+    URL.revokeObjectURL(im.src);setArt()};
+  im.src=URL.createObjectURL(f);
+};
+setArt();
+
+// ---------- sleep timer ----------
+let tEndAt=0,tEndSong=false,tInt=null;
+const PRESETS=[5,10,15,30,45,60,90,120];
+$('tOpts').innerHTML=PRESETS.map(m=>`<button class="opt" data-m="${m}">${m<60?m+' min':(m/60)+' ghonta'}</button>`).join('')+'<button class="opt" data-m="180">3 ghonta</button>';
+function openTimer(){$('tOff').hidden=!(tEndAt||tEndSong);$('tSheet').hidden=false;$('tMin').value=''}
+const closeTimer=()=>$('tSheet').hidden=true;
+function startTimer(min){
+  clearTimer();tEndAt=Date.now()+min*60000;
+  if(A&&A.nSleep)A.nSleep(min*60000);
+  tInt=setInterval(timerTick,1000);timerTick();closeTimer();
+  if(isPaused())doPlay();
+}
+function clearTimer(){tEndAt=0;tEndSong=false;clearInterval(tInt);tInt=null;if(A&&A.nSleep)A.nSleep(0);showLeft()}
+function showLeft(){
+  const b=$('tLeft'),on=tEndAt||tEndSong;b.hidden=!on;$('tmr').classList.toggle('on',!!on);
+  if(tEndSong)b.textContent='⏾ Ei gaan sesh hole bondho';
+  else if(tEndAt){const s=Math.max(0,Math.ceil((tEndAt-Date.now())/1000));const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;
+    b.textContent='⏾ '+(h?h+':'+String(m).padStart(2,'0'):m)+':'+String(x).padStart(2,'0')+' baki'}
+}
+function timerTick(){
+  if(!tEndAt)return;
+  const left=tEndAt-Date.now();
+  if(left<=0){tEndAt=0;clearInterval(tInt);tInt=null;fadeStop();return}
+  showLeft();
+}
+function fadeStop(){ // gently lower the volume, then pause
+  const v0=$('vol').value/100;let k=0;
+  const f=setInterval(()=>{k++;setVol(v0*(1-k/12));if(k>=12){clearInterval(f);pause();setVol(v0);clearTimer();toast('Sleep timer: gaan bondho kora holo')}},250);
+}
+function endTimerHit(){if(!tEndSong)return false;tEndSong=false;clearTimer();stopAll();setIcons();toast('Sleep timer: gaan bondho kora holo');return true}
+$('tmr').onclick=openTimer;$('tLeft').onclick=openTimer;
+$('tClose').onclick=closeTimer;$('tSheet').onclick=e=>{if(e.target.id==='tSheet')closeTimer()};
+$('tOpts').onclick=e=>{const b=e.target.closest('[data-m]');if(b)startTimer(+b.dataset.m)};
+$('tSet').onclick=()=>{const m=+$('tMin').value;if(m>0&&m<=600)startTimer(m);else $('tMin').focus()};
+$('tMin').onkeydown=e=>{if(e.key==='Enter')$('tSet').click()};
+$('tEnd').onclick=()=>{clearTimer();tEndSong=true;showLeft();closeTimer();if(isPaused())doPlay()};
+$('tOff').onclick=()=>{clearTimer();closeTimer()};
+window.nativeSleep=()=>{if(tEndAt){tEndAt=0;clearInterval(tInt);tInt=null;clearTimer();setIcons();toast('Sleep timer: gaan bondho kora holo')}};
+document.addEventListener('visibilitychange',timerTick);
 window.nativeError=()=>failed();
 function removeTrack(i){
   const t=tracks[i];if(!t)return;
@@ -309,7 +417,7 @@ window.nativeDeleted=(uri,ok)=>{
 list.onclick=e=>{const d=e.target.closest('[data-del]');
   if(d){const i=+d.dataset.del;(A&&tracks[i].uri)?openMenu(i):removeTrack(i);return}
   const li=e.target.closest('li');if(li)load(+li.dataset.i)};
-document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('menu').hidden)closeMenu()});
+document.addEventListener('keydown',e=>{if(e.key!=='Escape')return;if(!$('menu').hidden)closeMenu();$('tSheet').hidden=true;$('pSheet').hidden=true});
 const drop=$('drop');
 ['dragover','dragenter'].forEach(t=>document.addEventListener(t,e=>{e.preventDefault();drop.classList.add('over')}));
 ['dragleave','drop'].forEach(t=>document.addEventListener(t,e=>{e.preventDefault();drop.classList.remove('over')}));
