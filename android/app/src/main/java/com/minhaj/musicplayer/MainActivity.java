@@ -41,7 +41,7 @@ public class MainActivity extends Activity {
     private static final int PICK = 1, PERM = 2, DEL = 3, DEL29 = 4, IMG = 5;
     private ValueCallback<Uri[]> imgCb;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final Runnable sleeper = () -> { synchronized (lock) { if (mp != null && prepared && mp.isPlaying()) mp.pause(); wantPlay = false; } js("window.nativeSleep&&nativeSleep()"); };
+    private final Runnable sleeper = this::sleepNow;
     private String pendingDelete;
     private static final String HOST = "appassets.androidplatform.net";
     private WebView web;
@@ -320,6 +320,11 @@ public class MainActivity extends Activity {
         if (pendingDelete == null) return;
         js("window.nativeDeleted&&nativeDeleted(" + JSONObject.quote(pendingDelete) + "," + ok + ")");
         pendingDelete = null;
+    }
+
+    private void sleepNow() {
+        synchronized (lock) { if (mp != null && prepared && mp.isPlaying()) mp.pause(); wantPlay = false; }
+        js("window.nativeSleep&&nativeSleep()");
     }
 
     private void release() {
