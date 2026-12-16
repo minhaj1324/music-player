@@ -38,6 +38,66 @@ import java.util.HashMap;
 import java.util.Map;
 
 public class MainActivity extends Activity {
+    static MainActivity self;
+    String curTitle, curArtist;
+    android.graphics.Bitmap curArt;
+    private boolean svcStarted;
+
+    /** Commands from the notification, lock screen or headphone buttons go to the page's playlist logic. */
+    static void remote(String cmd) {
+        MainActivity m = self;
+        if (m != null) m.js("window.remote&&remote('" + cmd + "')");
+    }
+    static void remoteSeek(long ms) {
+        MainActivity m = self;
+        if (m == null) return;
+        synchronized (m.lock) { if (m.mp != null && m.prepared) m.mp.seekTo((int) ms); }
+        m.notifyState();
+    }
+    boolean isPlayingNow() { synchronized (lock) { try { return mp != null && prepared && mp.isPlaying(); } catch (Exception e) { return false; } } }
+    long posMs() { synchronized (lock) { try { return mp != null && prepared ? mp.getCurrentPosition() : 0; } catch (Exception e) { return 0; } } }
+    long durMs() { synchronized (lock) { try { return mp != null && prepared ? Math.max(0, mp.getDuration()) : 0; } catch (Exception e) { return 0; } } }
+
+    /** Shows or updates the media notification. */
+    void notifyState() {
+        main.post(() -> {
+            if (PlaybackService.inst != null) { PlaybackService.inst.refresh(); return; }
+            if (!isPlayingNow() || svcStarted) return;
+            svcStarted = true;
+            Intent i = new Intent(this, PlaybackService.class);
+            try {
+                if (Build.VERSION.SDK_INT >= 26) startForegroundService(i); else startService(i);
+            } catch (Exception e) { svcStarted = false; }
+        });
+    }
+    private void stopService() { svcStarted = false; stopService(new Intent(this, PlaybackService.class)); }
+
+    private void loadArt(String uriStr) {
+        new Thread(() -> {
+            android.graphics.Bitmap bm = null;
+            try {
+                Uri u = Uri.parse(uriStr);
+                MediaMetadataRetriever m = new MediaMetadataRetriever();
+                m.setDataSource(this, u);
+                byte[] pic = m.getEmbeddedPicture();
+                m.release();
+                if (pic != null) {
+                    android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+                    o.inJustDecodeBounds = true;
+                    android.graphics.BitmapFactory.decodeByteArray(pic, 0, pic.length, o);
+                    int sample = 1;
+                    while (Math.max(o.outWidth, o.outHeight) / sample > 512) sample *= 2;
+                    o = new android.graphics.BitmapFactory.Options();
+                    o.inSampleSize = sample;
+                    bm = android.graphics.BitmapFactory.decodeByteArray(pic, 0, pic.length, o);
+                } else if (Build.VERSION.SDK_INT >= 29) {
+                    bm = getContentResolver().loadThumbnail(u, new android.util.Size(512, 512), null);
+                }
+            } catch (Exception ignored) { }
+            if (uriStr.equals(curUri)) { curArt = bm; notifyState(); }
+        }).start();
+    }
+    private String curUri;
     private static final int PICK = 1, PERM = 2, DEL = 3, DEL29 = 4, IMG = 5;
     private ValueCallback<Uri[]> imgCb;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -61,6 +121,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        self = this;
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(permName()) == PackageManager.PERMISSION_GRANTED
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+            requestPermissions(new String[]{ Manifest.permission.POST_NOTIFICATIONS }, 9);
         web = new WebView(this);
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
@@ -218,6 +282,8 @@ public class MainActivity extends Activity {
         @JavascriptInterface public void requestPerm() {
             runOnUiThread(() -> requestPermissions(Build.VERSION.SDK_INT <= 28
                     ? new String[]{ permName(), Manifest.permission.WRITE_EXTERNAL_STORAGE }
+                    : Build.VERSION.SDK_INT >= 33
+                    ? new String[]{ permName(), Manifest.permission.POST_NOTIFICATIONS }
                     : new String[]{ permName() }, PERM));
         }
         @JavascriptInterface public String getTracks() { return scan(); }
@@ -245,13 +311,14 @@ public class MainActivity extends Activity {
                     mp.setAudioAttributes(new AudioAttributes.Builder()
                             .setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build());
                     mp.setDataSource(MainActivity.this, Uri.parse(uri));
+                    mp.setWakeMode(MainActivity.this, android.os.PowerManager.PARTIAL_WAKE_LOCK);
                     final MediaPlayer me = mp;
                     mp.setOnPreparedListener(p -> { synchronized (lock) {
                         if (p != mp) return;
                         prepared = true; p.setVolume(volume, volume);
                         if (wantPlay) p.start();
-                    } });
-                    mp.setOnCompletionListener(p -> { if (p == mp) js("window.nativeEnded&&nativeEnded()"); });
+                    } notifyState(); });
+                    mp.setOnCompletionListener(p -> { if (p == mp) { notifyState(); js("window.nativeEnded&&nativeEnded()"); } });
                     mp.setOnErrorListener((p, w, x) -> { if (p == mp) js("window.nativeError&&nativeError()"); return true; });
                     mp.prepareAsync();
                 } catch (Exception e) {
@@ -262,17 +329,25 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface public void nResume() {
             synchronized (lock) { wantPlay = true; if (mp != null && prepared) mp.start(); }
+            notifyState();
         }
         @JavascriptInterface public void nPause() {
             synchronized (lock) { wantPlay = false; if (mp != null && prepared && mp.isPlaying()) mp.pause(); }
+            notifyState();
         }
         @JavascriptInterface public void nSeek(double sec) {
             synchronized (lock) { if (mp != null && prepared) mp.seekTo((int) (sec * 1000)); }
+            notifyState();
         }
         @JavascriptInterface public void nVolume(double v) {
             synchronized (lock) { volume = (float) v; if (mp != null) mp.setVolume(volume, volume); }
         }
-        @JavascriptInterface public void nStop() { synchronized (lock) { release(); } }
+        @JavascriptInterface public void nStop() { synchronized (lock) { release(); } notifyState(); }
+        @JavascriptInterface public void nMeta(String title, String artist, String uri) {
+            curTitle = title; curArtist = artist; curUri = uri; curArt = null;
+            notifyState();
+            if (uri != null && !uri.isEmpty()) loadArt(uri);
+        }
         /** Sleep timer kept on the Android side too, so it fires even if the page is paused. 0 cancels. */
         @JavascriptInterface public void nSleep(double ms) {
             main.removeCallbacks(sleeper);
@@ -324,6 +399,7 @@ public class MainActivity extends Activity {
 
     private void sleepNow() {
         synchronized (lock) { if (mp != null && prepared && mp.isPlaying()) mp.pause(); wantPlay = false; }
+        notifyState();
         js("window.nativeSleep&&nativeSleep()");
     }
 
@@ -370,5 +446,5 @@ public class MainActivity extends Activity {
 
     @Override public void onBackPressed() { moveTaskToBack(true); }
 
-    @Override protected void onDestroy() { synchronized (lock) { release(); } super.onDestroy(); }
+    @Override protected void onDestroy() { synchronized (lock) { release(); } stopService(); if (self == this) self = null; super.onDestroy(); }
 }

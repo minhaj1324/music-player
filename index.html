@@ -212,7 +212,7 @@ function load(i,play=true){
   const t=tracks[idx];
   stopAll();
   nat=!!(A&&t.uri); // inside the app every phone file plays through Android's own player: instant start, every format
-  if(nat){au.removeAttribute('src');au.load();A.nLoad(t.uri,play)}
+  if(nat){au.removeAttribute('src');au.load();if(A.nMeta)A.nMeta(t.title,t.artist,t.uri);A.nLoad(t.uri,play)}
   else au.src=t.url;
   $('title').textContent=t.title;$('artist').textContent=t.artist;
   document.title=t.title+' · Music Player';
@@ -241,7 +241,10 @@ function next(auto){
   if(auto&&idx===tracks.length-1&&repeat===0){stopAll();if(!nat)au.currentTime=0;else load(idx,false);setIcons();return}
   load(idx+1);
 }
-const prev=()=>{if(curTime()>3)seekTo(0);else load(idx-1)};
+const sync=()=>{if(nat&&A)try{ns=JSON.parse(A.nState())}catch(e){}};
+const prev=()=>{sync();if(curTime()>3)seekTo(0);else load(idx-1)};
+// notification / lock screen / headphone buttons
+window.remote=cmd=>{sync();if(cmd==='toggle')toggle();else if(cmd==='play'){if(isPaused())doPlay()}else if(cmd==='pause'){if(!isPaused())pause()}else if(cmd==='next')next(false);else if(cmd==='prev')prev();sync();setIcons()};
 
 function failed(){ // a track could not be played by either engine
   const t=tracks[idx];if(!t)return;
