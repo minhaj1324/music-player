@@ -94,11 +94,13 @@ public class MainActivity extends Activity {
                     bm = getContentResolver().loadThumbnail(u, new android.util.Size(512, 512), null);
                 }
             } catch (Exception ignored) { }
-            if (uriStr.equals(curUri)) { curArt = bm; notifyState(); }
+            if (uriStr.equals(curUri)) { curArt = customArt != null ? customArt : bm; notifyState(); }
         }).start();
     }
     private String curUri;
-    private static final int PICK = 1, PERM = 2, DEL = 3, DEL29 = 4, IMG = 5;
+    private static final int PICK = 1, PERM = 2, DEL = 3, DEL29 = 4, IMG = 5, PIC = 6;
+    android.graphics.Bitmap customArt;
+    private android.media.AudioManager am;
     private ValueCallback<Uri[]> imgCb;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable sleeper = this::sleepNow;
@@ -122,6 +124,8 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         self = this;
+        am = (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
+        setVolumeControlStream(android.media.AudioManager.STREAM_MUSIC);
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(permName()) == PackageManager.PERMISSION_GRANTED
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
             requestPermissions(new String[]{ Manifest.permission.POST_NOTIFICATIONS }, 9);
@@ -287,6 +291,36 @@ public class MainActivity extends Activity {
                     : new String[]{ permName() }, PERM));
         }
         @JavascriptInterface public String getTracks() { return scan(); }
+        // phone's media volume (0..1)
+        @JavascriptInterface public double getSysVol() {
+            int max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC);
+            return max == 0 ? 0 : (double) am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) / max;
+        }
+        @JavascriptInterface public void setSysVol(double v) {
+            int max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC);
+            try { am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, (int) Math.round(Math.max(0, Math.min(1, v)) * max), 0); }
+            catch (Exception ignored) { }
+        }
+        @JavascriptInterface public void pickImage() {
+            runOnUiThread(() -> {
+                Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.setType("image/*");
+                try { startActivityForResult(Intent.createChooser(i, "Chobi bachho"), PIC); } catch (Exception ignored) { }
+            });
+        }
+        @JavascriptInterface public void setCustomArt(String dataUrl) {
+            android.graphics.Bitmap bm = null;
+            try {
+                if (dataUrl != null && dataUrl.contains(",")) {
+                    byte[] b = Base64.decode(dataUrl.substring(dataUrl.indexOf(',') + 1), Base64.DEFAULT);
+                    bm = android.graphics.BitmapFactory.decodeByteArray(b, 0, b.length);
+                }
+            } catch (Exception ignored) { }
+            customArt = bm;
+            if (bm != null) curArt = bm; else if (curUri != null) loadArt(curUri);
+            notifyState();
+        }
         @JavascriptInterface public void deleteFile(String uri) { runOnUiThread(() -> startDelete(uri)); }
         @JavascriptInterface public void pick() {
             runOnUiThread(() -> {
@@ -344,7 +378,7 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface public void nStop() { synchronized (lock) { release(); } notifyState(); }
         @JavascriptInterface public void nMeta(String title, String artist, String uri) {
-            curTitle = title; curArtist = artist; curUri = uri; curArt = null;
+            curTitle = title; curArtist = artist; curUri = uri; curArt = customArt;
             notifyState();
             if (uri != null && !uri.isEmpty()) loadArt(uri);
         }
@@ -417,8 +451,41 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
+        if (req == PIC) {
+            final Uri u = res == RESULT_OK && data != null ? (data.getData() != null ? data.getData()
+                    : data.getClipData() != null && data.getClipData().getItemCount() > 0 ? data.getClipData().getItemAt(0).getUri() : null) : null;
+            if (u == null) return;
+            new Thread(() -> {
+                String out = "";
+                try {
+                    android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+                    o.inJustDecodeBounds = true;
+                    try (InputStream in = getContentResolver().openInputStream(u)) { android.graphics.BitmapFactory.decodeStream(in, null, o); }
+                    int sample = 1;
+                    while (Math.max(o.outWidth, o.outHeight) / sample > 1000) sample *= 2;
+                    o = new android.graphics.BitmapFactory.Options();
+                    o.inSampleSize = sample;
+                    android.graphics.Bitmap bm;
+                    try (InputStream in = getContentResolver().openInputStream(u)) { bm = android.graphics.BitmapFactory.decodeStream(in, null, o); }
+                    if (bm != null) {
+                        float z = Math.min(1f, 800f / Math.max(bm.getWidth(), bm.getHeight()));
+                        if (z < 1f) bm = android.graphics.Bitmap.createScaledBitmap(bm, Math.round(bm.getWidth() * z), Math.round(bm.getHeight() * z), true);
+                        java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                        bm.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, bo);
+                        out = "data:image/jpeg;base64," + Base64.encodeToString(bo.toByteArray(), Base64.NO_WRAP);
+                    }
+                } catch (Exception ignored) { }
+                js("window.nativePic&&nativePic(" + JSONObject.quote(out) + ")");
+            }).start();
+            return;
+        }
         if (req == IMG) {
-            if (imgCb != null) imgCb.onReceiveValue(res == RESULT_OK && data != null && data.getData() != null ? new Uri[]{ data.getData() } : null);
+            Uri[] got = null;
+            if (res == RESULT_OK && data != null) {
+                if (data.getData() != null) got = new Uri[]{ data.getData() };
+                else if (data.getClipData() != null && data.getClipData().getItemCount() > 0) got = new Uri[]{ data.getClipData().getItemAt(0).getUri() };
+            }
+            if (imgCb != null) imgCb.onReceiveValue(got);
             imgCb = null;
             return;
         }

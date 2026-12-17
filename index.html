@@ -142,9 +142,9 @@ kbd{background:#120b2e;border:1px solid var(--line);border-radius:6px;padding:0 
   <div class="panel">
     <p class="mt">Player er chobi</p>
     <button class="opt" id="pPick">Gallery theke chobi dao</button>
-    <button class="opt" id="pReset">Default chobi</button>
+    <button class="opt" id="pReset">Gaan er nijer cover / default chobi</button>
     <button class="opt" id="pClose">Batil</button>
-    <p class="warn" style="margin-top:10px">Gaan e nijer cover chobi thakle seta age dekhabe.</p>
+    <p class="warn" style="margin-top:10px">Tomar dewa chobi sob gaan e ar notification e dekhabe.</p>
   </div>
 </div>
 <input type="file" id="picFile" accept="image/*" hidden>
@@ -301,8 +301,14 @@ $('play').onclick=toggle;$('next').onclick=()=>next(false);$('prev').onclick=pre
 $('shuf').onclick=()=>{shuffle=!shuffle;$('shuf').classList.toggle('on',shuffle)};
 $('rep').onclick=()=>{repeat=(repeat+1)%3;$('rep').classList.toggle('on',repeat>0);$('rep').title=['Repeat off','Repeat all','Repeat one'][repeat]+' (R)';
   $('rico').innerHTML='<path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z"/>'+(repeat===2?'<text x="12" y="15" font-size="7" text-anchor="middle" fill="currentColor">1</text>':'')};
-const setVol=v=>{au.volume=v;if(A)A.nVolume(v)};
-$('vol').oninput=e=>setVol(e.target.value/100);setVol(.8);
+const SYS=!!(A&&A.setSysVol); // Android app: slider = the phone's own media volume
+const setVol=v=>{if(SYS){A.setSysVol(v);au.volume=1;A.nVolume(1)}else{au.volume=v;if(A)A.nVolume(v)}};
+let volDrag=false;
+$('vol').oninput=e=>{volDrag=true;setVol(e.target.value/100)};
+$('vol').onchange=()=>volDrag=false;
+if(SYS){A.nVolume(1);au.volume=1;$('vol').value=Math.round(A.getSysVol()*100);
+  setInterval(()=>{if(!volDrag&&!fading)$('vol').value=Math.round(A.getSysVol()*100)},500)} // follow the phone's volume buttons
+else setVol(.8);
 $('seek').oninput=e=>{const d=durTime();if(d)seekTo(e.target.value/1000*d)};
 $('q').oninput=render;
 au.ontimeupdate=()=>{if(!nat)tick()};
@@ -316,8 +322,8 @@ const b64=u=>btoa(unescape(encodeURIComponent(u))).replace(/\+/g,'-').replace(/\
 function setArt(){
   const t=tracks[idx];
   const list=[];
+  if(myPic)list.push(myPic); // the picture you chose shows for every song
   if(A&&t&&t.uri)list.push('/art/'+b64(t.uri));
-  if(myPic)list.push(myPic);
   list.push(DEF_ART);
   let k=0;const img=$('cover');
   img.onerror=()=>{if(++k<list.length){img.src=list[k];$('bgImg').src=list[k]}};
@@ -327,15 +333,17 @@ $('bgImg').onerror=function(){this.removeAttribute('src')};
 $('picBtn').onclick=()=>{$('pSheet').hidden=false;$('pPick').focus()};
 $('pClose').onclick=()=>$('pSheet').hidden=true;
 $('pSheet').onclick=e=>{if(e.target.id==='pSheet')$('pSheet').hidden=true};
-$('pPick').onclick=()=>{$('pSheet').hidden=true;$('picFile').click()};
-$('pReset').onclick=()=>{myPic=null;try{localStorage.removeItem('mpPic')}catch(e){}$('pSheet').hidden=true;setArt()};
+$('pPick').onclick=()=>{$('pSheet').hidden=true;if(A&&A.pickImage)A.pickImage();else $('picFile').click()};
+function savePic(d){myPic=d;try{d?localStorage.setItem('mpPic',d):localStorage.removeItem('mpPic')}catch(e){}if(A&&A.setCustomArt)A.setCustomArt(d||'');setArt()}
+window.nativePic=d=>{if(d)savePic(d);else toast('Chobi ta khola gelo na, onno chobi try koro')};
+$('pReset').onclick=()=>{$('pSheet').hidden=true;savePic(null)};
+if(A&&A.setCustomArt&&myPic)A.setCustomArt(myPic);
 $('picFile').onchange=e=>{
   const f=e.target.files[0];e.target.value='';if(!f)return;
   const im=new Image();im.onload=()=>{
     const z=Math.min(1,800/Math.max(im.width,im.height)),c=document.createElement('canvas');
     c.width=Math.round(im.width*z);c.height=Math.round(im.height*z);c.getContext('2d').drawImage(im,0,0,c.width,c.height);
-    myPic=c.toDataURL('image/jpeg',.85);try{localStorage.setItem('mpPic',myPic)}catch(e){}
-    URL.revokeObjectURL(im.src);setArt()};
+    URL.revokeObjectURL(im.src);savePic(c.toDataURL('image/jpeg',.85))};
   im.src=URL.createObjectURL(f);
 };
 setArt();
@@ -365,9 +373,11 @@ function timerTick(){
   if(left<=0){tEndAt=0;clearInterval(tInt);tInt=null;fadeStop();return}
   showLeft();
 }
-function fadeStop(){ // gently lower the volume, then pause
-  const v0=$('vol').value/100;let k=0;
-  const f=setInterval(()=>{k++;setVol(v0*(1-k/12));if(k>=12){clearInterval(f);pause();setVol(v0);clearTimer();toast('Sleep timer: gaan bondho kora holo')}},250);
+let fading=false;
+function fadeStop(){ // gently lower the volume, then pause (player volume only, phone volume stays)
+  let k=0;fading=true;
+  const fv=v=>{au.volume=v;if(A)A.nVolume(v)},v0=SYS?1:$('vol').value/100;
+  const f=setInterval(()=>{k++;fv(v0*(1-k/12));if(k>=12){clearInterval(f);pause();fv(v0);fading=false;clearTimer();toast('Sleep timer: gaan bondho kora holo')}},250);
 }
 function endTimerHit(){if(!tEndSong)return false;tEndSong=false;clearTimer();stopAll();setIcons();toast('Sleep timer: gaan bondho kora holo');return true}
 $('tmr').onclick=openTimer;$('tLeft').onclick=openTimer;
